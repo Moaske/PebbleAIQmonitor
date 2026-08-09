@@ -182,6 +182,21 @@ static void draw_aligned_text(GContext *ctx, const char *text, GFont font, GRect
   graphics_draw_text(ctx, text, font, r, GTextOverflowModeFill, align, NULL);
 }
 
+// Same as draw_aligned_text but nudged `shift` px above dead-centre
+// (negative shift = below). Clamped to -shift rather than 0, so the shift
+// always visibly applies instead of silently self-cancelling when there's
+// little natural padding to begin with (see the EAQI box's own version of
+// this same clamp bug, further down).
+static void draw_aligned_text_shifted(GContext *ctx, const char *text, GFont font, GRect box,
+                                       GTextAlignment align, int shift) {
+  GSize sz = graphics_text_layout_get_content_size(text, font, GRect(0, 0, box.size.w, 200),
+                                                     GTextOverflowModeFill, align);
+  int y_off = (box.size.h - sz.h) / 2 - shift;
+  if (y_off < -shift) y_off = -shift;
+  GRect r = GRect(box.origin.x, box.origin.y + y_off, box.size.w, sz.h + 2);
+  graphics_draw_text(ctx, text, font, r, GTextOverflowModeFill, align, NULL);
+}
+
 // Draws text horizontally AND vertically centered within box.
 static void draw_centered_text(GContext *ctx, const char *text, GFont font, GRect box) {
   draw_aligned_text(ctx, text, font, box, GTextAlignmentCenter);
@@ -468,7 +483,8 @@ static void main_grid_update_proc(Layer *layer, GContext *ctx) {
   // label is the longest text of the six ("PM2.5 ug/m3"), so whatever
   // size comfortably fits that is guaranteed to fit every shorter label
   // and value too. GOTHIC_14_BOLD is what PM2.5 was already landing on.
-  GFont bar_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+  GFont bar_font = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD); // matches Location/EAQI size
+  int bar_y_shift = 4; // px above dead-centre - nudge this to reposition, same pattern as the EAQI box
 
   for (int i = 0; i < 6; i++) {
     GRect bar = GRect(border, i * row_h + border, b.size.w - 2 * border, row_h - 2 * border);
@@ -476,16 +492,16 @@ static void main_grid_update_proc(Layer *layer, GContext *ctx) {
     graphics_context_set_fill_color(ctx, bg[i]);
     graphics_fill_rect(ctx, bar, 0, GCornerNone);
 
-    // 65/35 split: labels are consistently longer than the short numeric
+    // 70/30 split: labels are consistently longer than the short numeric
     // values, so give them the bigger share rather than an even half.
-    int label_w = (bar.size.w * 65) / 100;
+    int label_w = (bar.size.w * 70) / 100;
     GRect label_box = GRect(bar.origin.x + side_pad, bar.origin.y, label_w - side_pad, bar.size.h);
     GRect value_box = GRect(bar.origin.x + label_w, bar.origin.y,
                              bar.size.w - label_w - side_pad, bar.size.h);
 
     graphics_context_set_text_color(ctx, fg[i]);
-    draw_aligned_text(ctx, labels[i], bar_font, label_box, GTextAlignmentLeft);
-    draw_aligned_text(ctx, values[i], bar_font, value_box, GTextAlignmentRight);
+    draw_aligned_text_shifted(ctx, labels[i], bar_font, label_box, GTextAlignmentLeft, bar_y_shift);
+    draw_aligned_text_shifted(ctx, values[i], bar_font, value_box, GTextAlignmentRight, bar_y_shift);
   }
 }
 
