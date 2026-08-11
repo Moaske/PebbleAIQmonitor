@@ -451,7 +451,7 @@ static void main_grid_update_proc(Layer *layer, GContext *ctx) {
   int side_pad = 6;
 
   static const char *labels[6] = {
-    "PM2.5 ug/m3", "PM10 ug/m3", "NO2 ug/m3", "Ozone (O3)", "Temp C", "UV Index"
+    "PM2.5 ug/m3", "PM10 ug/m3", "NO2 ug/m3", "Ozone ug/m3", "Temp C", "UV Index"
   };
 
   char values[6][12];
@@ -889,7 +889,7 @@ static void graph_update_proc(Layer *layer, GContext *ctx) {
   }
 
   GRect bounds = layer_get_bounds(layer);
-  int margin_left = 28;
+  int margin_left = 32;
   int margin_top = 6;
   int hour_label_h = 16;
   int legend_h = 48; // three lines of legend text
@@ -913,8 +913,8 @@ static void graph_update_proc(Layer *layer, GContext *ctx) {
   int step = nice_step(max_val);
   int y_max = ((max_val / step) + 1) * step;
 
-  GFont label_font = fonts_get_system_font(FONT_KEY_GOTHIC_09);
-  GFont hour_font = fonts_get_system_font(FONT_KEY_GOTHIC_09);
+  GFont label_font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
+  GFont hour_font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
   GFont legend_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
 
   graphics_context_set_stroke_color(ctx, GColorBlack);
