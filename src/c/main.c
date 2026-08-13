@@ -92,7 +92,7 @@ static GColor eaqi_to_bg_color(int aqi) {
 }
 
 static GColor eaqi_to_fg_color(int aqi) {
-  if (aqi >= 80) return GColorWhite;
+  if (aqi >= 60) return GColorWhite;
   return GColorBlack;
 }
 
