@@ -4,13 +4,12 @@
 // Open-Meteo weather (for temperature) in parallel, then send everything
 // back to the watch in one AppMessage.
 //
-// Data source (setting "auto", the default): the OpenMeteo plugin (installed
-// in the Pebble app) supplies the CURRENT readings - place name, PM2.5, PM10,
-// NO2, O3, European AQI, temperature, UV and the pollen category values. The
-// plugin has no hourly air quality or pollen series, so the 24 h forecast
-// table and the pollen graph always come straight from Open-Meteo. If the
-// plugin is missing, too old, slow or failing, everything comes from
-// Open-Meteo directly - the app never depends on the plugin.
+// Data source (setting "auto", the default): the OpenMeteo plugin (v1.3 or
+// newer, installed in the Pebble app) supplies EVERYTHING - place name, current
+// readings, the 24 h hourly forecast and the pollen graph - and no GPS or
+// internet request is needed from this app. If the plugin is missing, too old,
+// slow or failing, the app falls back to Open-Meteo directly (GPS + BigDataCloud
+// + Open-Meteo), so it never depends on the plugin.
 //
 // Settings page: Clay (see config.js), driven manually so values are kept in
 // localStorage, same pattern as WindSock.
@@ -209,31 +208,21 @@ function buildPollenCategoryPayload(aq) {
 
 // ---------------------------------------------------------------- plugin source
 
-// EAQI band limits (ug/m3) per pollutant - same as the watch's forecast colouring.
-var EAQI_LIMITS = {
-  pm25: [10, 20, 25, 50, 75],
-  pm10: [20, 40, 50, 100, 150],
-  no2:  [40, 90, 120, 230, 340],
-  o3:   [50, 100, 130, 240, 380]
-};
-
-// The plugin only reports the overall European AQI, so the per-pollutant
-// colour bands are derived here. Returns a representative index inside the
-// band (10/30/50/70/90/110); the watch only uses it to pick a colour.
-function subIndex(kind, value) {
-  if (value === null) return -1; // unknown
-  var tier = 0;
-  var lim = EAQI_LIMITS[kind];
-  for (var i = 0; i < lim.length; i++) {
-    if (value >= lim[i]) tier++;
-  }
-  return tier * 20 + 10;
-}
-
 var PLUGIN_SOURCES = {
-  weather: { category: 'weather', item: 'location', properties: ['name', 'temperature', 'uv_index'] },
-  air:     { category: 'air',     item: 'quality',  properties: ['european_aqi', 'pm2_5', 'pm10', 'nitrogen_dioxide', 'ozone'] },
-  pollen:  { category: 'pollen',  item: 'forecast', properties: ['available', 'trees', 'grass', 'weeds'] }
+  weather: {
+    category: 'weather', item: 'location',
+    properties: ['name', 'temperature', 'uv_index', 'utc_offset', 'hourly_temperature']
+  },
+  air: {
+    category: 'air', item: 'quality',
+    properties: ['european_aqi', 'pm2_5', 'pm10', 'nitrogen_dioxide', 'ozone',
+                 'european_aqi_pm2_5', 'european_aqi_pm10', 'european_aqi_nitrogen_dioxide', 'european_aqi_ozone',
+                 'hourly_pm2_5', 'hourly_pm10', 'hourly_nitrogen_dioxide', 'hourly_ozone']
+  },
+  pollen: {
+    category: 'pollen', item: 'forecast',
+    properties: ['available', 'trees', 'grass', 'weeds', 'hourly_trees', 'hourly_grass', 'hourly_weeds']
+  }
 };
 
 var pluginState = {};
@@ -279,6 +268,23 @@ function propText(props, name) {
   return null;
 }
 
+// One hourly series from the plugin: {start, step, values}, or null.
+function readSeries(props, name) {
+  var prop = props && props[name];
+  if (!prop) return null;
+  var s = prop.series || prop;
+  var nv = s.numericValue;
+  if (!nv || !nv.values || !nv.values.length) return null;
+  var start = typeof s.start === 'number' ? s.start : prop.start;
+  if (typeof start !== 'number') {
+    // The plugin's hourly series begin at local midnight today.
+    var midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    start = Math.round(midnight.getTime() / 1000);
+  }
+  return { start: start, step: s.stepSec || prop.stepSec || 3600, values: nv.values };
+}
+
 function handlePluginData(key, data) {
   var st = pluginState[key];
   var inst = data && data.instances && data.instances[0];
@@ -288,11 +294,12 @@ function handlePluginData(key, data) {
     flushWaiters(key, null);
     return;
   }
-  // An older plugin build answers weather/location but knows nothing about
-  // air quality - treat as "outdated" so the settings page offers the update.
-  if (key === 'air' && propNumber(props, 'pm2_5') === null) {
-    console.log('OpenMeteo plugin answered, but without air quality - update the plugin');
+  // Plugin versions before 1.3 have no hourly air quality - treat as
+  // "outdated" so the settings page offers the update.
+  if (key === 'air' && !readSeries(props, 'hourly_pm2_5')) {
+    console.log('OpenMeteo plugin answered, but without hourly air quality - update the plugin to 1.3');
     setPluginStatus('outdated');
+    lsSet('plugin_outdated_at', String(Date.now()));
     st.latest = null;
     flushWaiters(key, null);
     return;
@@ -384,14 +391,9 @@ function getPluginProps(key, callback) {
   ensurePluginSubscription(key);
 }
 
-// Asks all three plugin sources in parallel. Calls back once with
-// {weather, air, pollen} (each a properties object or null), or null when the
-// data source setting is "direct".
+// Asks all three plugin sources in parallel and calls back once with
+// {weather, air, pollen} (each a properties object or null).
 function getPluginBundle(callback) {
-  if (getDataSourceSetting() !== 'auto') {
-    callback(null);
-    return;
-  }
   var bundle = { weather: null, air: null, pollen: null };
   var pending = 3;
   Object.keys(bundle).forEach(function (key) {
@@ -403,34 +405,106 @@ function getPluginBundle(callback) {
   });
 }
 
-// Builds the current-readings payload from the plugin, in the same
-// comma-separated format as buildCurrentPayload. Returns null when the plugin
-// did not give the essentials, so the direct values are used instead.
-function buildCurrentFromPlugin(bundle) {
-  if (!bundle || !bundle.air || !bundle.weather) return null;
-  var a = bundle.air, w = bundle.weather;
+function hourAt(timeSec, offsetMin) {
+  if (typeof offsetMin === 'number') {
+    var s = timeSec + offsetMin * 60;
+    return Math.floor((((s % 86400) + 86400) % 86400) / 3600);
+  }
+  return new Date(timeSec * 1000).getHours();
+}
+
+function seriesValue(series, j) {
+  var v = series && series.values[j];
+  return typeof v === 'number' ? v : null;
+}
+
+// Builds the full AppMessage from the plugin bundle. Throws when the plugin
+// lacks what the app needs, so the caller falls back to Open-Meteo direct.
+function buildMessageFromPlugin(b) {
+  if (!b.air || !b.weather) throw new Error('PLUGIN_INCOMPLETE');
+  var a = b.air, w = b.weather;
+
   var pm25 = propNumber(a, 'pm2_5'), pm10 = propNumber(a, 'pm10');
   var no2 = propNumber(a, 'nitrogen_dioxide'), o3 = propNumber(a, 'ozone');
   var overall = propNumber(a, 'european_aqi');
   var temp = propNumber(w, 'temperature');
-  if (pm25 === null || overall === null || temp === null) return null;
-  var uv = propNumber(w, 'uv_index');
-  return [
-    r(pm25), r(pm10), r(no2), r(o3), r(temp), r10(uv),
-    subIndex('pm25', pm25), subIndex('pm10', pm10), subIndex('no2', no2), subIndex('o3', o3),
+  if (pm25 === null || overall === null || temp === null) throw new Error('NO_CURRENT');
+
+  var current = [
+    r(pm25), r(pm10), r(no2), r(o3), r(temp), r10(propNumber(w, 'uv_index')),
+    r(propNumber(a, 'european_aqi_pm2_5')), r(propNumber(a, 'european_aqi_pm10')),
+    r(propNumber(a, 'european_aqi_nitrogen_dioxide')), r(propNumber(a, 'european_aqi_ozone')),
     r(overall)
   ].join(',');
+
+  var offsetMin = propNumber(w, 'utc_offset');
+  var hp25 = readSeries(a, 'hourly_pm2_5'), hp10 = readSeries(a, 'hourly_pm10');
+  var hno2 = readSeries(a, 'hourly_nitrogen_dioxide'), ho3 = readSeries(a, 'hourly_ozone');
+  var htemp = readSeries(w, 'hourly_temperature');
+  if (!hp25 || !hp10 || !hno2 || !ho3) throw new Error('NO_HOURLY');
+
+  var step = hp25.step;
+  var idx = Math.floor((Date.now() / 1000 - hp25.start) / step);
+  if (idx < 0) idx = 0;
+  var end = Math.min(idx + 24, hp25.values.length);
+
+  // Forecast rows: hour,pm25,pm10,no2,o3,temp,uv10 (temp/uv are not shown on
+  // the forecast screen any more; sent as "no data" when absent).
+  var rows = [];
+  for (var j = idx; j < end; j++) {
+    var tempH = htemp ? seriesValue(htemp, j) : null;
+    rows.push([
+      hourAt(hp25.start + j * step, offsetMin),
+      r(seriesValue(hp25, j)), r(seriesValue(hp10, j)), r(seriesValue(hno2, j)), r(seriesValue(ho3, j)),
+      r(tempH), NO_DATA
+    ].join(','));
+  }
+  if (!rows.length) throw new Error('NO_ROWS');
+
+  // Pollen: graph + category values (Europe, in season). A missing pollen
+  // source or property simply means "no pollen data", like the direct path.
+  var season = false, graphRows = [];
+  var pollenCategory = [NO_DATA, NO_DATA, NO_DATA].join(',');
+  if (b.pollen) {
+    var p = b.pollen;
+    pollenCategory = [r(propNumber(p, 'trees')), r(propNumber(p, 'grass')), r(propNumber(p, 'weeds'))].join(',');
+    var ht = readSeries(p, 'hourly_trees'), hg = readSeries(p, 'hourly_grass'), hw = readSeries(p, 'hourly_weeds');
+    if (ht || hg || hw) {
+      var ref = ht || hg || hw;
+      var pidx = Math.floor((Date.now() / 1000 - ref.start) / ref.step);
+      if (pidx < 0) pidx = 0;
+      var pend = Math.min(pidx + 24, ref.values.length);
+      for (var k = pidx; k < pend; k++) {
+        var tv = seriesValue(ht, k), gv = seriesValue(hg, k), wv = seriesValue(hw, k);
+        if (tv !== null || gv !== null || wv !== null) season = true;
+        graphRows.push([
+          hourAt(ref.start + k * ref.step, offsetMin),
+          tv === null ? 0 : Math.round(tv),
+          gv === null ? 0 : Math.round(gv),
+          wv === null ? 0 : Math.round(wv)
+        ].join(','));
+      }
+    }
+  }
+
+  return {
+    'LOCATION_NAME': propText(w, 'name') || 'Unknown location',
+    'CURRENT_DATA': current,
+    'FORECAST_DATA': rows.join('|'),
+    'POLLEN_SEASON': season ? 1 : 0,
+    'GRAPH_DATA': graphRows.join('|'),
+    'POLLEN_CATEGORY_DATA': pollenCategory,
+    'DARK_MODE': darkModeValue()
+  };
 }
 
-// Pollen category totals from the plugin (raw grains/m3), or null when the
-// plugin has none (outside Europe / out of season) - then Open-Meteo's own
-// values are kept.
-function buildPollenFromPlugin(bundle) {
-  if (!bundle || !bundle.pollen) return null;
-  var p = bundle.pollen;
-  var trees = propNumber(p, 'trees'), grass = propNumber(p, 'grass'), weeds = propNumber(p, 'weeds');
-  if (trees === null && grass === null && weeds === null) return null;
-  return [r(trees), r(grass), r(weeds)].join(',');
+function sendFromPlugin(bundle) {
+  var message = buildMessageFromPlugin(bundle);
+  Pebble.sendAppMessage(
+    message,
+    function () { console.log('Air quality data sent (OpenMeteo plugin)'); },
+    function (e) { console.log('Send failed: ' + JSON.stringify(e)); }
+  );
 }
 
 function fetchLocationName(lat, lon, callback) {
@@ -511,6 +585,35 @@ function fetchWeather(lat, lon, callback) {
   xhr.send();
 }
 
+// Request entry point: plugin first (when selected), Open-Meteo direct as the
+// fallback - and as the only source when "direct" is chosen.
+function handleRequest() {
+  console.log('REQUEST: source=' + getDataSourceSetting() + ' plugin=' + getPluginStatus());
+  if (getDataSourceSetting() !== 'auto') {
+    fetchAndSend();
+    return;
+  }
+  // An old plugin only answers once per subscription, so waiting for it again
+  // would just add the full wait to every refresh. While it is known to be
+  // outdated (re-checked every 10 minutes, and flipped back to 'ok' as soon
+  // as the updated plugin delivers data) go straight to Open-Meteo.
+  var outdatedAt = parseInt(lsGet('plugin_outdated_at') || '0', 10);
+  if (getPluginStatus() === 'outdated' && (Date.now() - outdatedAt) < 10 * 60 * 1000) {
+    console.log('OpenMeteo plugin is outdated; using Open-Meteo direct');
+    fetchAndSend();
+    return;
+  }
+  getPluginBundle(function (bundle) {
+    try {
+      sendFromPlugin(bundle);
+      return;
+    } catch (e) {
+      console.log('Plugin data unusable (' + e + '); falling back to Open-Meteo direct');
+    }
+    fetchAndSend();
+  });
+}
+
 function fetchAndSend() {
   navigator.geolocation.getCurrentPosition(
     function(pos) {
@@ -520,8 +623,7 @@ function fetchAndSend() {
       var locationName = null;
       var aqData = null, weatherData = null;
       var fetchErr = null;
-      var bundle = null;
-      var pending = 4;
+      var pending = 3;
 
       function maybeSend() {
         pending--;
@@ -534,21 +636,16 @@ function fetchAndSend() {
         var startIdx = findStartIdx(aqData.hourly.time);
         var graph = buildGraphPayload(aqData, startIdx);
 
-        // Plugin values (when the plugin answered) replace the "current"
-        // parts; the hourly forecast and graph always come from Open-Meteo.
-        var pluginCurrent = buildCurrentFromPlugin(bundle);
-        var pluginPollen = buildPollenFromPlugin(bundle);
-        var pluginName = bundle && bundle.weather ? propText(bundle.weather, 'name') : null;
-        console.log('Source: ' + (pluginCurrent ? 'OpenMeteo plugin (current) + Open-Meteo (hourly)' : 'Open-Meteo direct'));
+        console.log('Source: Open-Meteo direct');
 
         Pebble.sendAppMessage(
           {
-            'LOCATION_NAME': (pluginCurrent && pluginName) ? pluginName : (locationName || 'Unknown location'),
-            'CURRENT_DATA': pluginCurrent || buildCurrentPayload(aqData, weatherData),
+            'LOCATION_NAME': locationName || 'Unknown location',
+            'CURRENT_DATA': buildCurrentPayload(aqData, weatherData),
             'FORECAST_DATA': buildForecastPayload(aqData, weatherData, startIdx),
             'POLLEN_SEASON': graph.season ? 1 : 0,
             'GRAPH_DATA': graph.payload,
-            'POLLEN_CATEGORY_DATA': (pluginCurrent && pluginPollen) ? pluginPollen : buildPollenCategoryPayload(aqData),
+            'POLLEN_CATEGORY_DATA': buildPollenCategoryPayload(aqData),
             'DARK_MODE': darkModeValue()
           },
           function() { console.log('Air quality data sent'); },
@@ -568,11 +665,6 @@ function fetchAndSend() {
 
       fetchWeather(lat, lon, function(err, data) {
         if (err) { fetchErr = err; } else { weatherData = data; }
-        maybeSend();
-      });
-
-      getPluginBundle(function(b) {
-        bundle = b;
         maybeSend();
       });
     },
@@ -633,7 +725,7 @@ Pebble.addEventListener('webviewclosed', function (e) {
     // A different data source: fetch and send fresh data right away, so the
     // watch updates without pressing Select.
     if (getDataSourceSetting() !== before) {
-      fetchAndSend();
+      handleRequest();
     }
   } catch (err) {
     console.log('Config parse error: ' + err);
@@ -654,6 +746,6 @@ Pebble.addEventListener('ready', function() {
 
 Pebble.addEventListener('appmessage', function(e) {
   if (e.payload && e.payload.REQUEST) {
-    fetchAndSend();
+    handleRequest();
   }
 });

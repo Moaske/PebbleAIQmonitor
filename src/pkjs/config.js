@@ -9,11 +9,11 @@ function pluginStatusHtml(status, url) {
                'background:#ff4700;color:#fff;font-weight:bold;text-decoration:none;';
   if (status === 'ok') {
     return '<div style="' + box + 'background:#1f3d24;color:#9be7a8;">' +
-           '&#9679; OpenMeteo plugin detected. AQI Monitor uses it for the current readings.</div>';
+           '&#9679; OpenMeteo plugin detected. AQI Monitor uses it for all its data.</div>';
   }
   if (status === 'outdated') {
     return '<div style="' + box + 'background:#4a3a14;color:#ffd98a;">' +
-           '&#9679; OpenMeteo plugin found, but it is too old for AQI Monitor (air quality is missing). ' +
+           '&#9679; OpenMeteo plugin found, but it is too old for AQI Monitor (it needs version 1.3, with hourly air quality and pollen). ' +
            'AQI Monitor is using Open-Meteo directly until you update it.' +
            '<br><a style="' + button + '" href="' + url + '">Update the plugin</a></div>';
   }
@@ -53,8 +53,7 @@ module.exports = function (opts) {
           "messageKey": "DataSource",
           "label": "Data source",
           "defaultValue": "auto",
-          "description": "OpenMeteo plugin supplies the current readings when it is installed and falls back to Open-Meteo directly when it is not. " +
-                         "The 24 hour forecast and the pollen graph always come straight from Open-Meteo.",
+          "description": "OpenMeteo plugin (version 1.3 or newer) supplies all data when it is installed and falls back to Open-Meteo directly when it is not.",
           "options": [
             { "label": "OpenMeteo plugin (recommended)", "value": "auto" },
             { "label": "Open-Meteo direct", "value": "direct" }
