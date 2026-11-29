@@ -1,6 +1,8 @@
 {
     "author": "Moaske",
-    "dependencies": {},
+    "dependencies": {
+        "@rebble/clay": "^1.1.0"
+    },
     "keywords": [],
     "name": "aqi-monitor",
     "pebble": {
@@ -9,6 +11,7 @@
         ],
         "displayName": "AQI Monitor",
         "enableMultiJS": true,
+        "manifestVersion": 2,
         "messageKeys": [
             "REQUEST",
             "LOCATION_NAME",
@@ -17,18 +20,12 @@
             "FORECAST_DATA",
             "POLLEN_SEASON",
             "GRAPH_DATA",
-            "POLLEN_CATEGORY_DATA"
+            "POLLEN_CATEGORY_DATA",
+            "DARK_MODE"
         ],
         "projectType": "native",
         "resources": {
             "media": [
-                {
-                    "file": "images/airquality_app_icon.png",
-                    "menuIcon": true,
-                    "name": "AIRQUALITY_APP_ICON",
-                    "targetPlatforms": null,
-                    "type": "bitmap"
-                },
                 {
                     "file": "images/graph.png",
                     "name": "GRAPH",
@@ -46,6 +43,31 @@
                     "name": "LIST_FORECAST",
                     "targetPlatforms": null,
                     "type": "bitmap"
+                },
+                {
+                    "file": "images/airquality_app_icon.png",
+                    "menuIcon": true,
+                    "name": "AIRQUALITY_APP_ICON",
+                    "targetPlatforms": null,
+                    "type": "bitmap"
+                },
+                {
+                    "file": "images/refresh_w.png",
+                    "name": "REFRESH_W",
+                    "targetPlatforms": null,
+                    "type": "bitmap"
+                },
+                {
+                    "file": "images/list_forecast_w.png",
+                    "name": "LIST_FORECAST_W",
+                    "targetPlatforms": null,
+                    "type": "bitmap"
+                },
+                {
+                    "file": "images/graph_w.png",
+                    "name": "GRAPH_W",
+                    "targetPlatforms": null,
+                    "type": "bitmap"
                 }
             ]
         },
@@ -53,10 +75,15 @@
         "targetPlatforms": [
             "emery"
         ],
+        "usesPermissions": [
+            "Internet",
+            "Location",
+            "Timeline"
+        ],
         "uuid": "11ae3d58-5fda-4730-97eb-cc61742dcdd6",
         "watchapp": {
             "watchface": false
         }
     },
-    "version": "1.5.4"
+    "version": "2.0.0"
 }

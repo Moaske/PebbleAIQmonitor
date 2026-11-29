@@ -10,6 +10,7 @@
 #define ROW_HEIGHT 26
 #define TIME_COL_W 54
 #define POLLEN_BOX_HEIGHT 30
+#define PERSIST_KEY_DARK_MODE 1
 
 typedef struct {
   int hour;
@@ -47,6 +48,15 @@ static char s_location_name[32] = "Locating...";
 static char s_status_text[48] = "Fetching air quality...";
 static bool s_has_data = false;
 
+// --- Theme (light / dark). Set from the Clay settings page via AppMessage
+// (DARK_MODE) and remembered in persistent storage, so the watch starts in
+// the right theme before the phone has said anything. Tier colours (green ..
+// purple) are identical in both themes; only the neutral surfaces change.
+static bool s_dark_mode = false;
+static GColor theme_bg(void) { return s_dark_mode ? GColorBlack : GColorWhite; }
+static GColor theme_fg(void) { return s_dark_mode ? GColorWhite : GColorBlack; }
+static GColor theme_grid(void) { return s_dark_mode ? GColorDarkGray : GColorLightGray; }
+
 // --- Windows ---
 static Window *s_main_window;
 static Window *s_forecast_window;
@@ -57,6 +67,9 @@ static ActionBarLayer *s_action_bar;
 static GBitmap *s_icon_graph;
 static GBitmap *s_icon_list_forecast;
 static GBitmap *s_icon_refresh;
+static GBitmap *s_icon_graph_w;
+static GBitmap *s_icon_list_forecast_w;
+static GBitmap *s_icon_refresh_w;
 static TextLayer *s_location_layer;
 static Layer *s_eaqi_layer;
 static Layer *s_grid_layer;
@@ -76,13 +89,14 @@ static TextLayer *s_pollen_box_layer;
 
 static void refresh_main_window(void);
 static void refresh_pollen_box(void);
+static void apply_theme(void);
 
 // ---------------------------------------------------------------------
 // Colour mapping - European AQI sub-index -> background colour
 // ---------------------------------------------------------------------
 
 static GColor eaqi_to_bg_color(int aqi) {
-  if (aqi < 0) return GColorWhite;                 // unknown
+  if (aqi < 0) return s_dark_mode ? GColorDarkGray : GColorWhite; // unknown
   if (aqi < 20) return GColorFromRGB(0, 255, 0);    // Good
   if (aqi < 40) return GColorFromRGB(170, 255, 0);  // Fair
   if (aqi < 60) return GColorFromRGB(255, 170, 0);  // Moderate
@@ -92,8 +106,29 @@ static GColor eaqi_to_bg_color(int aqi) {
 }
 
 static GColor eaqi_to_fg_color(int aqi) {
+  if (aqi < 0) return theme_fg();
   if (aqi >= 60) return GColorWhite;
   return GColorBlack;
+}
+
+// Forecast rows only carry raw concentrations (ug/m3), so map each one onto
+// the same six EAQI bands Open-Meteo uses (lower bound of each band, per
+// pollutant) and return a representative index (10/30/50/70/90/110) that
+// eaqi_to_bg_color()/eaqi_to_fg_color() turn into the usual tier colours.
+// pollutant: 0=PM2.5, 1=PM10, 2=NO2, 3=O3. Returns -1 for missing data.
+static int concentration_to_aqi(int pollutant, int value) {
+  static const int limits[4][5] = {
+    { 10, 20, 25, 50, 75 },     // PM2.5
+    { 20, 40, 50, 100, 150 },   // PM10
+    { 40, 90, 120, 230, 340 },  // NO2
+    { 50, 100, 130, 240, 380 }  // O3
+  };
+  if (value < 0) return -1;
+  int tier = 0;
+  for (int i = 0; i < 5; i++) {
+    if (value >= limits[pollutant][i]) tier++;
+  }
+  return tier * 20 + 10;
 }
 
 static const char *eaqi_to_label(int aqi) {
@@ -148,11 +183,12 @@ static GColor pollen_tier_bg_color(int tier) {
     case 1: return GColorFromRGB(255, 190, 0);  // Moderate
     case 2: return GColorFromRGB(255, 120, 0);  // High
     case 3: return GColorFromRGB(220, 0, 0);    // Very High
-    default: return GColorWhite;                 // N/A
+    default: return s_dark_mode ? GColorDarkGray : GColorWhite; // N/A
   }
 }
 
 static GColor pollen_tier_fg_color(int tier) {
+  if (tier < 0) return theme_fg();
   if (tier >= 2) return GColorWhite;
   return GColorBlack;
 }
@@ -371,6 +407,17 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
   Tuple *season_tuple = dict_find(iter, MESSAGE_KEY_POLLEN_SEASON);
   Tuple *graph_tuple = dict_find(iter, MESSAGE_KEY_GRAPH_DATA);
   Tuple *pollen_cat_tuple = dict_find(iter, MESSAGE_KEY_POLLEN_CATEGORY_DATA);
+  Tuple *dark_tuple = dict_find(iter, MESSAGE_KEY_DARK_MODE);
+
+  // Theme change from the settings page (can arrive on its own, without data).
+  if (dark_tuple) {
+    bool dark = dark_tuple->value->int32 != 0;
+    if (dark != s_dark_mode) {
+      s_dark_mode = dark;
+      persist_write_bool(PERSIST_KEY_DARK_MODE, dark);
+      apply_theme();
+    }
+  }
 
   if (loc_tuple) {
     strncpy(s_location_name, loc_tuple->value->cstring, sizeof(s_location_name) - 1);
@@ -467,16 +514,16 @@ static void main_grid_update_proc(Layer *layer, GContext *ctx) {
     eaqi_to_bg_color(s_current.aqi_pm10),
     eaqi_to_bg_color(s_current.aqi_no2),
     eaqi_to_bg_color(s_current.aqi_o3),
-    GColorWhite, // Temperature: no colour coding
-    GColorWhite  // UV Index: no colour coding
+    theme_bg(), // Temperature: no colour coding
+    theme_bg()  // UV Index: no colour coding
   };
   GColor fg[6] = {
     eaqi_to_fg_color(s_current.aqi_pm25),
     eaqi_to_fg_color(s_current.aqi_pm10),
     eaqi_to_fg_color(s_current.aqi_no2),
     eaqi_to_fg_color(s_current.aqi_o3),
-    GColorBlack,
-    GColorBlack
+    theme_fg(),
+    theme_fg()
   };
 
   // Fixed size for everything, rather than auto-fit per bar - PM2.5's
@@ -491,6 +538,14 @@ static void main_grid_update_proc(Layer *layer, GContext *ctx) {
 
     graphics_context_set_fill_color(ctx, bg[i]);
     graphics_fill_rect(ctx, bar, 0, GCornerNone);
+
+    // Dark mode: Temp and UV have no severity colour, so give them a thin
+    // dark-grey outline (2px: outer rect + one inset) to stay visible on black.
+    if (s_dark_mode && i >= 4) {
+      graphics_context_set_stroke_color(ctx, GColorDarkGray);
+      graphics_draw_rect(ctx, bar);
+      graphics_draw_rect(ctx, grect_crop(bar, 1));
+    }
 
     // 70/30 split: labels are consistently longer than the short numeric
     // values, so give them the bigger share rather than an even half.
@@ -616,22 +671,24 @@ static void main_window_load(Window *window) {
 
   s_action_bar = action_bar_layer_create();
   action_bar_layer_add_to_window(s_action_bar, window);
-  action_bar_layer_set_background_color(s_action_bar, GColorLightGray);
+  // Colours and icons are set by apply_theme() at the end of this function.
   action_bar_layer_set_click_config_provider(s_action_bar, main_click_config_provider);
 
   s_icon_graph = gbitmap_create_with_resource(RESOURCE_ID_GRAPH);
   s_icon_list_forecast = gbitmap_create_with_resource(RESOURCE_ID_LIST_FORECAST);
   s_icon_refresh = gbitmap_create_with_resource(RESOURCE_ID_REFRESH);
-
-  action_bar_layer_set_icon(s_action_bar, BUTTON_ID_UP, s_icon_graph);
-  action_bar_layer_set_icon(s_action_bar, BUTTON_ID_DOWN, s_icon_list_forecast);
-  action_bar_layer_set_icon(s_action_bar, BUTTON_ID_SELECT, s_icon_refresh);
+  // White versions of the same icons, for dark mode.
+  s_icon_graph_w = gbitmap_create_with_resource(RESOURCE_ID_GRAPH_W);
+  s_icon_list_forecast_w = gbitmap_create_with_resource(RESOURCE_ID_LIST_FORECAST_W);
+  s_icon_refresh_w = gbitmap_create_with_resource(RESOURCE_ID_REFRESH_W);
 
   int loc_h = 30; // was 26 - a few extra px so the location text stops clipping at the bottom
   int eaqi_h = 26; // same size as location, per request
 
   s_location_layer = text_layer_create(GRect(4, 0, content_width - 8, loc_h));
   text_layer_set_font(s_location_layer, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD));
+  text_layer_set_background_color(s_location_layer, GColorClear);
+  text_layer_set_text_color(s_location_layer, theme_fg());
   text_layer_set_text_alignment(s_location_layer, GTextAlignmentCenter);
   text_layer_set_text(s_location_layer, s_location_name);
   layer_add_child(window_layer, text_layer_get_layer(s_location_layer));
@@ -645,12 +702,14 @@ static void main_window_load(Window *window) {
   layer_add_child(window_layer, s_eaqi_layer);
 
   s_main_status_layer = text_layer_create(GRect(0, bounds.size.h / 2 - 20, content_width, 40));
+  text_layer_set_background_color(s_main_status_layer, GColorClear);
+  text_layer_set_text_color(s_main_status_layer, theme_fg());
   text_layer_set_text_alignment(s_main_status_layer, GTextAlignmentCenter);
   text_layer_set_font(s_main_status_layer, fonts_get_system_font(FONT_KEY_GOTHIC_18));
   text_layer_set_text(s_main_status_layer, s_status_text);
   layer_add_child(window_layer, text_layer_get_layer(s_main_status_layer));
 
-  refresh_main_window();
+  apply_theme(); // theme-dependent colours + icons, then refresh_main_window()
 }
 
 static void main_window_unload(Window *window) {
@@ -658,6 +717,9 @@ static void main_window_unload(Window *window) {
   gbitmap_destroy(s_icon_graph);
   gbitmap_destroy(s_icon_list_forecast);
   gbitmap_destroy(s_icon_refresh);
+  gbitmap_destroy(s_icon_graph_w);
+  gbitmap_destroy(s_icon_list_forecast_w);
+  gbitmap_destroy(s_icon_refresh_w);
   text_layer_destroy(s_location_layer);
   layer_destroy(s_grid_layer);
   layer_destroy(s_eaqi_layer);
@@ -667,6 +729,7 @@ static void main_window_unload(Window *window) {
   s_grid_layer = NULL;
   s_eaqi_layer = NULL;
   s_main_status_layer = NULL;
+  s_action_bar = NULL;
 }
 
 // ---------------------------------------------------------------------
@@ -708,10 +771,11 @@ static void forecast_header_update_proc(Layer *layer, GContext *ctx) {
     if (all_fit) { font = header_candidates[f]; break; }
   }
 
-  graphics_context_set_fill_color(ctx, GColorLightGray);
+  // Header: light grey in light mode, black in dark mode.
+  graphics_context_set_fill_color(ctx, s_dark_mode ? GColorBlack : GColorLightGray);
   graphics_fill_rect(ctx, b, 0, GCornerNone);
 
-  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_context_set_text_color(ctx, theme_fg());
   for (int i = 0; i < 4; i++) {
     GRect cell = GRect(forecast_col_x(b.size.w, i), 0, col_w, b.size.h);
     draw_centered_text(ctx, headers[i], font, cell);
@@ -731,7 +795,7 @@ static void draw_forecast_row(GContext *ctx, int row_index, int y, int width) {
   GFont time_font = fonts_get_system_font(FONT_KEY_GOTHIC_18);
   GFont value_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
 
-  graphics_context_set_fill_color(ctx, GColorWhite);
+  graphics_context_set_fill_color(ctx, theme_bg());
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
 
   char hour_buf[6], v[4][6];
@@ -741,16 +805,26 @@ static void draw_forecast_row(GContext *ctx, int row_index, int y, int width) {
   fmt_int(v[2], sizeof(v[2]), r->no2);
   fmt_int(v[3], sizeof(v[3]), r->o3);
 
-  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_context_set_text_color(ctx, theme_fg());
   draw_centered_text(ctx, hour_buf, time_font, GRect(0, y, TIME_COL_W, ROW_HEIGHT));
 
+  // Each value gets its EAQI tier colour as cell background (both themes),
+  // with the same white/black text rule as the main screen.
+  int raw[4] = { r->pm25, r->pm10, r->no2, r->o3 };
   int col_w = forecast_col_w(width);
   for (int i = 0; i < 4; i++) {
     GRect cell = GRect(forecast_col_x(width, i), y, col_w, ROW_HEIGHT);
+    int aqi = concentration_to_aqi(i, raw[i]);
+    if (aqi >= 0) {
+      graphics_context_set_fill_color(ctx, eaqi_to_bg_color(aqi));
+      graphics_fill_rect(ctx, cell, 0, GCornerNone);
+    }
+    // Missing data: plain themed cell (no tier colour).
+    graphics_context_set_text_color(ctx, eaqi_to_fg_color(aqi));
     draw_centered_text(ctx, v[i], value_font, cell);
   }
 
-  graphics_context_set_stroke_color(ctx, GColorLightGray);
+  graphics_context_set_stroke_color(ctx, s_dark_mode ? GColorBlack : GColorLightGray);
   graphics_draw_line(ctx, GPoint(0, y + ROW_HEIGHT - 1), GPoint(width, y + ROW_HEIGHT - 1));
 }
 
@@ -829,6 +903,8 @@ static void forecast_window_load(Window *window) {
   }
 
   s_forecast_status_layer = text_layer_create(GRect(0, bounds.size.h / 2 - 20, bounds.size.w, 40));
+  text_layer_set_background_color(s_forecast_status_layer, GColorClear);
+  text_layer_set_text_color(s_forecast_status_layer, theme_fg());
   text_layer_set_text_alignment(s_forecast_status_layer, GTextAlignmentCenter);
   text_layer_set_font(s_forecast_status_layer, fonts_get_system_font(FONT_KEY_GOTHIC_18));
   text_layer_set_text(s_forecast_status_layer, s_has_data ? "" : s_status_text);
@@ -875,7 +951,7 @@ static int nice_step(int max_val) {
 static void graph_no_season_update_proc(Layer *layer, GContext *ctx) {
   GRect b = layer_get_bounds(layer);
   GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_context_set_text_color(ctx, theme_fg());
   draw_centered_text(ctx, "No Pollen data", font, GRect(0, b.size.h / 2 - 24, b.size.w, 24));
   draw_centered_text(ctx, "available at this time", font, GRect(0, b.size.h / 2, b.size.w, 24));
 }
@@ -900,9 +976,11 @@ static void graph_update_proc(Layer *layer, GContext *ctx) {
   int origin_x = margin_left;
   int origin_y = margin_top + plot_h;
 
-  GColor trees_color = GColorFromRGB(140, 90, 40); // brown
-  GColor grass_color = GColorFromRGB(0, 140, 0);   // green
-  GColor weeds_color = GColorFromRGB(140, 0, 140); // purple
+  // Light mode: the original darker line colours. Dark mode: brighter ones
+  // so they stay readable on black.
+  GColor trees_color = s_dark_mode ? GColorFromRGB(0, 255, 85)   : GColorFromRGB(140, 90, 40); // green / brown
+  GColor grass_color = s_dark_mode ? GColorFromRGB(255, 170, 0)  : GColorFromRGB(0, 140, 0);   // amber / green
+  GColor weeds_color = s_dark_mode ? GColorFromRGB(85, 170, 255) : GColorFromRGB(140, 0, 140); // blue / purple
 
   int max_val = 1;
   for (int i = 0; i < s_graph_count; i++) {
@@ -917,18 +995,18 @@ static void graph_update_proc(Layer *layer, GContext *ctx) {
   GFont hour_font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
   GFont legend_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
 
-  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_color(ctx, theme_fg());
   graphics_draw_line(ctx, GPoint(origin_x, margin_top), GPoint(origin_x, origin_y));
   graphics_draw_line(ctx, GPoint(origin_x, origin_y), GPoint(origin_x + plot_w, origin_y));
 
   for (int gv = 0; gv <= y_max; gv += step) {
     int y = origin_y - (gv * plot_h) / y_max;
-    graphics_context_set_stroke_color(ctx, GColorLightGray);
+    graphics_context_set_stroke_color(ctx, theme_grid());
     graphics_draw_line(ctx, GPoint(origin_x, y), GPoint(origin_x + plot_w, y));
 
     char buf[6];
     snprintf(buf, sizeof(buf), "%d", gv);
-    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_context_set_text_color(ctx, theme_fg());
     graphics_draw_text(ctx, buf, label_font, GRect(0, y - 7, margin_left - 3, 14),
                         GTextOverflowModeFill, GTextAlignmentRight, NULL);
   }
@@ -970,7 +1048,7 @@ static void graph_update_proc(Layer *layer, GContext *ctx) {
     if (i % 4 == 0) { // thin out hour labels to avoid crowding
       char hbuf[4];
       snprintf(hbuf, sizeof(hbuf), "%02d", s_graph[i].hour);
-      graphics_context_set_text_color(ctx, GColorBlack);
+      graphics_context_set_text_color(ctx, theme_fg());
       graphics_draw_text(ctx, hbuf, hour_font, GRect(x - 12, origin_y + 3, 24, hour_label_h),
                           GTextOverflowModeFill, GTextAlignmentCenter, NULL);
     }
@@ -1011,6 +1089,8 @@ static void graph_window_load(Window *window) {
 
   s_graph_status_layer = text_layer_create(GRect(0, POLLEN_BOX_HEIGHT + graph_bounds.size.h / 2 - 20,
                                                   bounds.size.w, 40));
+  text_layer_set_background_color(s_graph_status_layer, GColorClear);
+  text_layer_set_text_color(s_graph_status_layer, theme_fg());
   text_layer_set_text_alignment(s_graph_status_layer, GTextAlignmentCenter);
   text_layer_set_font(s_graph_status_layer, fonts_get_system_font(FONT_KEY_GOTHIC_18));
   text_layer_set_text(s_graph_status_layer, s_has_data ? "" : s_status_text);
@@ -1028,26 +1108,73 @@ static void graph_window_unload(Window *window) {
 }
 
 // ---------------------------------------------------------------------
+// Theme (light / dark) - applied to every window that currently exists
+// ---------------------------------------------------------------------
+
+static void style_text_layer(TextLayer *layer) {
+  if (!layer) return;
+  text_layer_set_background_color(layer, GColorClear);
+  text_layer_set_text_color(layer, theme_fg());
+}
+
+static void apply_theme(void) {
+  GColor bg = theme_bg();
+
+  if (s_main_window)     window_set_background_color(s_main_window, bg);
+  if (s_forecast_window) window_set_background_color(s_forecast_window, bg);
+  if (s_graph_window)    window_set_background_color(s_graph_window, bg);
+
+  if (s_action_bar) { // main window is loaded
+    // Light grey with black icons, or (dark mode) black with white icons.
+    action_bar_layer_set_background_color(s_action_bar, s_dark_mode ? GColorBlack : GColorLightGray);
+    action_bar_layer_set_icon(s_action_bar, BUTTON_ID_UP,
+                              s_dark_mode ? s_icon_graph_w : s_icon_graph);
+    action_bar_layer_set_icon(s_action_bar, BUTTON_ID_DOWN,
+                              s_dark_mode ? s_icon_list_forecast_w : s_icon_list_forecast);
+    action_bar_layer_set_icon(s_action_bar, BUTTON_ID_SELECT,
+                              s_dark_mode ? s_icon_refresh_w : s_icon_refresh);
+  }
+
+  style_text_layer(s_location_layer);
+  style_text_layer(s_main_status_layer);
+  style_text_layer(s_forecast_status_layer);
+  style_text_layer(s_graph_status_layer);
+
+  if (s_grid_layer) layer_mark_dirty(s_grid_layer);
+  if (s_forecast_header_layer) layer_mark_dirty(s_forecast_header_layer);
+  if (s_forecast_content_layer) layer_mark_dirty(s_forecast_content_layer);
+  if (s_graph_layer) layer_mark_dirty(s_graph_layer);
+
+  refresh_main_window();  // re-derives the EAQI box colours for this theme
+  refresh_pollen_box();   // same for the pollen box
+}
+
+// ---------------------------------------------------------------------
 // App init
 // ---------------------------------------------------------------------
 
 static void init(void) {
+  s_dark_mode = persist_exists(PERSIST_KEY_DARK_MODE) ? persist_read_bool(PERSIST_KEY_DARK_MODE) : false;
+
   s_current.aqi_pm25 = s_current.aqi_pm10 = s_current.aqi_no2 = s_current.aqi_o3 = -1;
   s_current.aqi_overall = -1;
 
   s_main_window = window_create();
+  window_set_background_color(s_main_window, theme_bg());
   window_set_window_handlers(s_main_window, (WindowHandlers) {
     .load = main_window_load,
     .unload = main_window_unload,
   });
 
   s_forecast_window = window_create();
+  window_set_background_color(s_forecast_window, theme_bg());
   window_set_window_handlers(s_forecast_window, (WindowHandlers) {
     .load = forecast_window_load,
     .unload = forecast_window_unload,
   });
 
   s_graph_window = window_create();
+  window_set_background_color(s_graph_window, theme_bg());
   window_set_window_handlers(s_graph_window, (WindowHandlers) {
     .load = graph_window_load,
     .unload = graph_window_unload,
