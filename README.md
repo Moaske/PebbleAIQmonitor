@@ -10,7 +10,7 @@ Air Quality and Pollen monitor for Pebble Time 2 (Emery)
 - Touch support through the system's touch navigation (action bar taps, swipe scrolling, swipe left to right for back)
 - Settings page (Clay) for the theme and the data source<br><br>
 
-<img src="https://github.com/Moaske/PebbleAIQmonitor/blob/main/docs/main.png"></img>&nbsp;&nbsp;&nbsp;<img src="https://github.com/Moaske/PebbleAIQmonitor/blob/main/docs/main_2.jpeg"></img>&nbsp;&nbsp;&nbsp;<img src="https://github.com/Moaske/PebbleAIQmonitor/blob/main/docs/pollen.png">&nbsp;&nbsp;&nbsp;<img src="https://github.com/Moaske/PebbleAIQmonitor/blob/main/docs/forecast.png">
+<img src="https://github.com/Moaske/PebbleAIQmonitor/blob/main/docs/main.png"></img>&nbsp;&nbsp;&nbsp;<img src="https://github.com/Moaske/PebbleAIQmonitor/blob/main/docs/main_dark.png"></img>&nbsp;&nbsp;&nbsp;<img src="https://github.com/Moaske/PebbleAIQmonitor/blob/main/docs/main_poor.png">&nbsp;&nbsp;&nbsp;<img src="https://github.com/Moaske/PebbleAIQmonitor/blob/main/docs/forecast.png">&nbsp;&nbsp;&nbsp;<img src="https://github.com/Moaske/PebbleAIQmonitor/blob/main/docs/forecast_dark.png">&nbsp;&nbsp;&nbsp;<img src="https://github.com/Moaske/PebbleAIQmonitor/blob/main/docs/pollen.png">
 
 ## Settings
 - **Background**: Light or Dark. The severity colours are identical in both.
