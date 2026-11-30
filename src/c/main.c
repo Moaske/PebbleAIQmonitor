@@ -79,7 +79,6 @@ static TextLayer *s_main_status_layer;
 static Layer *s_forecast_header_layer;
 static ScrollLayer *s_scroll_layer;
 static Layer *s_forecast_content_layer;
-static GPoint s_touch_last_point;
 static TextLayer *s_forecast_status_layer;
 
 // --- Graph window widgets ---
@@ -566,10 +565,15 @@ static void main_grid_update_proc(Layer *layer, GContext *ctx) {
 static void eaqi_box_update_proc(Layer *layer, GContext *ctx) {
   GRect b = layer_get_bounds(layer);
 
-  graphics_context_set_fill_color(ctx, s_eaqi_bg);
+  // Before there is data the box is just window background. Fill that colour
+  // explicitly (instead of relying on GColorClear, which is "transparent" and
+  // left the box showing the wrong colour in dark mode at startup).
+  bool has_content = (s_eaqi_text[0] != '\0');
+  graphics_context_set_compositing_mode(ctx, GCompOpAssign);
+  graphics_context_set_fill_color(ctx, has_content ? s_eaqi_bg : theme_bg());
   graphics_fill_rect(ctx, b, 0, GCornerNone);
 
-  if (s_eaqi_text[0] == '\0') return;
+  if (!has_content) return;
 
   GFont eaqi_candidates[3] = {
     fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
@@ -835,41 +839,6 @@ static void forecast_content_update_proc(Layer *layer, GContext *ctx) {
   }
 }
 
-// Clamp a ScrollLayer's content offset to its valid [min, 0] range. Needed
-// because we set the offset directly from touch deltas rather than only
-// ever nudging it by a known-safe button-scroll increment.
-static void clamp_scroll_offset(void) {
-  GRect frame = layer_get_bounds(scroll_layer_get_layer(s_scroll_layer));
-  GSize content = scroll_layer_get_content_size(s_scroll_layer);
-  int min_y = frame.size.h - content.h;
-  if (min_y > 0) min_y = 0;
-
-  GPoint offset = scroll_layer_get_content_offset(s_scroll_layer);
-  if (offset.y > 0) offset.y = 0;
-  if (offset.y < min_y) offset.y = min_y;
-  scroll_layer_set_content_offset(s_scroll_layer, offset, false);
-}
-
-static void forecast_touch_handler(const TouchEvent *event, void *context) {
-  switch (event->type) {
-    case TouchEvent_Touchdown:
-      s_touch_last_point = GPoint(event->x, event->y);
-      break;
-    case TouchEvent_PositionUpdate: {
-      int dy = event->y - s_touch_last_point.y;
-      GPoint offset = scroll_layer_get_content_offset(s_scroll_layer);
-      offset.y += dy;
-      scroll_layer_set_content_offset(s_scroll_layer, offset, false);
-      clamp_scroll_offset();
-      s_touch_last_point = GPoint(event->x, event->y);
-      break;
-    }
-    case TouchEvent_Liftoff:
-    default:
-      break;
-  }
-}
-
 static void forecast_window_load(Window *window) {
   Layer *window_layer = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(window_layer);
@@ -895,13 +864,6 @@ static void forecast_window_load(Window *window) {
   layer_add_child(window_layer, scroll_layer_get_layer(s_scroll_layer));
   layer_set_hidden(scroll_layer_get_layer(s_scroll_layer), !s_has_data);
 
-  // Touch-drag scrolling: only real on Emery hardware, but harmless to
-  // subscribe anywhere - it's simply a no-op on platforms without a
-  // touchscreen (touch_service_is_enabled() would return false there).
-  if (touch_service_is_enabled()) {
-    touch_service_subscribe(forecast_touch_handler, NULL);
-  }
-
   s_forecast_status_layer = text_layer_create(GRect(0, bounds.size.h / 2 - 20, bounds.size.w, 40));
   text_layer_set_background_color(s_forecast_status_layer, GColorClear);
   text_layer_set_text_color(s_forecast_status_layer, theme_fg());
@@ -913,7 +875,6 @@ static void forecast_window_load(Window *window) {
 }
 
 static void forecast_window_unload(Window *window) {
-  touch_service_unsubscribe();
   layer_destroy(s_forecast_content_layer);
   scroll_layer_destroy(s_scroll_layer);
   layer_destroy(s_forecast_header_layer);
@@ -1154,6 +1115,13 @@ static void apply_theme(void) {
 // ---------------------------------------------------------------------
 
 static void init(void) {
+#if defined(PBL_TOUCH)
+  // One line for all touch support (PebbleOS 4.33+): the system's touch bridge
+  // turns taps and swipes into the button clicks the app already handles -
+  // action bar taps, swipe-scrolling of the forecast, and so on.
+  app_touch_navigation_enable(true);
+#endif
+
   s_dark_mode = persist_exists(PERSIST_KEY_DARK_MODE) ? persist_read_bool(PERSIST_KEY_DARK_MODE) : false;
 
   s_current.aqi_pm25 = s_current.aqi_pm10 = s_current.aqi_no2 = s_current.aqi_o3 = -1;
