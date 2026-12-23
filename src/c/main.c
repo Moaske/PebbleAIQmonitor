@@ -398,6 +398,50 @@ static void parse_pollen_category(const char *data) {
   s_pollen_weeds = vals[2];
 }
 
+// ---------------------------------------------------------------------
+// App glance: the subtitle next to the app in the launcher, e.g.
+// "Tilburg: Moderate". Refreshed whenever new data arrives, so it shows the
+// last reading from the most recent time the app ran. It expires after
+// GLANCE_VALID_SECONDS, so an old reading disappears instead of misleading.
+// ---------------------------------------------------------------------
+
+#define GLANCE_VALID_SECONDS (3 * 60 * 60)
+
+static char s_glance_text[64];
+
+static void glance_reload_callback(AppGlanceReloadSession *session, size_t limit, void *context) {
+  if (limit < 1) return;
+  AppGlanceSlice slice = {
+    .layout = {
+      .icon = APP_GLANCE_SLICE_DEFAULT_ICON,
+      .subtitle_template_string = s_glance_text
+    },
+    .expiration_time = time(NULL) + GLANCE_VALID_SECONDS
+  };
+  AppGlanceResult result = app_glance_add_slice(session, slice);
+  if (result != APP_GLANCE_RESULT_SUCCESS) {
+    APP_LOG(APP_LOG_LEVEL_ERROR, "app_glance_add_slice() returned %d", result);
+  }
+}
+
+static void update_app_glance(void) {
+  if (!s_has_data || s_current.aqi_overall < 0) return;
+
+  // Subtitle strings are templates in which { } and \ have a special meaning,
+  // so keep them out of the place name.
+  char place[32];
+  int n = 0;
+  for (const char *c = s_location_name; *c && n < (int)sizeof(place) - 1; c++) {
+    if (*c == '{' || *c == '}' || *c == '\\') continue;
+    place[n++] = *c;
+  }
+  place[n] = '\0';
+
+  snprintf(s_glance_text, sizeof(s_glance_text), "%s: %s",
+           place[0] ? place : "Air quality", eaqi_to_label(s_current.aqi_overall));
+  app_glance_reload(glance_reload_callback, NULL);
+}
+
 static void inbox_received_handler(DictionaryIterator *iter, void *context) {
   Tuple *err_tuple = dict_find(iter, MESSAGE_KEY_ERROR);
   Tuple *cur_tuple = dict_find(iter, MESSAGE_KEY_CURRENT_DATA);
@@ -446,6 +490,7 @@ static void inbox_received_handler(DictionaryIterator *iter, void *context) {
   }
 
   refresh_main_window();
+  update_app_glance();
 
   if (s_scroll_layer) {
     text_layer_set_text(s_forecast_status_layer, s_has_data ? "" : s_status_text);
